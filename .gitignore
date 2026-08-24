@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# 虚拟环境
+.venv/
+venv/
+
+# 测试与运行产物
+.pytest_cache/
+.ruff_cache/
+.smoke/
+output/
+!config/*.example.yml
+
+# IDE
+.idea/
+.vscode/
+*.swp

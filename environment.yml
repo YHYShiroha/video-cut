@@ -1,0 +1,17 @@
+# conda 环境定义（videocut）
+# 创建：conda env create -f environment.yml
+# 激活：conda activate videocut
+#
+# 注意：全部依赖走 conda-forge（含 pydantic 等），不使用 pip 段，
+#       避免依赖本机 pip 源（若 pip 配置的镜像不可达会导致失败）。
+name: videocut
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - ffmpeg                      # 含 ffprobe（conda-forge 提供，天然解决二进制依赖）
+  - pydantic>=2                 # 配置模型（类型校验 + 判别联合扩展）
+  - pyyaml                      # YAML 加载
+  - tqdm                        # 进度条
+  - pytest                      # 测试
+  - ruff                        # 静态检查

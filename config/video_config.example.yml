@@ -1,0 +1,51 @@
+# ================= video_config.yml 示例 =================
+# 复制本文件为 video_config.yml 后修改使用。
+
+input:
+  path: "D:/videos/my_4k.mp4"            # 必填：源视频路径（绝对或相对）
+
+output:
+  dir: "./output"                        # 输出目录（不存在自动创建）
+  overwrite: true                        # 同名文件是否覆盖
+  prefix: "part"
+  # 占位符：{prefix} {index} {start} {end}（split）；{stem}（remove，源文件名主干）
+  name_pattern_split: "{prefix}_{index:02d}.mp4"   # part_01.mp4（补零保证分P顺序）
+  name_pattern_remove: "{stem}_edited.mp4"         # my_4k_edited.mp4
+
+# ---- 操作管线：按序执行，上一步输出作为下一步输入 ----
+# 每个操作的 时间 都是相对该操作自身输入的（不是原始文件）
+pipeline:
+  # ① 剪掉两段烂片断
+  - op: remove
+    ranges:
+      - start: "0:05:00"
+        end:   "0:06:30"
+      - start: "0:30:00"
+        end:   "0:31:20"
+    keyframe_snap_start: "before"        # 起点：before=往前吸(多删) | after=往后吸(少删)
+    keyframe_snap_end:   "after"         # 终点：after=往后吸(多删) | before=往前吸(少删)
+
+  # ② 再分成 <16GB 的分P（切点相对上一步输出）
+  - op: split
+    cut_points:                          # N 个切点 → N+1 段；与 parts 二选一
+      - "0:35:00"
+      - "1:10:00"
+    # parts: 3                           # 均分模式（与 cut_points 互斥）
+    keyframe_snap: "nearest"             # nearest | before | after
+    size_limit_gb: 15.5                  # 可选：每段上限校验，超限告警
+
+# ---- 流处理（v1 仅支持 copy = 零重编码无损）----
+streams:
+  map: []                                # 留空=复制全部流；可填 ["0:v:0","0:a:0"] 仅选指定流
+  video_codec: "copy"
+  audio_codec: "copy"
+
+# ---- ffmpeg ----
+ffmpeg:
+  backend: "ffmpeg"                      # 后端名（未来可扩展 pyav 等）
+  path: "ffmpeg"                         # 可填绝对路径
+  ffprobe_path: "ffprobe"
+  extra_args: ["-nostdin"]
+
+logging:
+  verbose: false
