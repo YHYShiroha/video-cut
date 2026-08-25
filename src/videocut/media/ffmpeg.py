@@ -208,11 +208,32 @@ class FFmpegBackend(MediaBackend):
             streams=streams,
         )
 
+    def _video_start_offset(self, path: Path) -> float:
+        """视频流起始时间偏移（秒）。MP4 的 edit list / 起始 PTS 可能非 0，
+        快速解析器按媒体时间轴从 0 起算，需加上该偏移才与 ffprobe 容器 PTS 一致（-ss 依赖）。"""
+        data = self._ffprobe_json(
+            [
+                self._ffprobe, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=start_time",
+                "-of", "json",
+                str(path),
+            ],
+            timeout=60,
+        )
+        streams = data.get("streams", [])
+        if streams:
+            return _parse_float(streams[0].get("start_time")) or 0.0
+        return 0.0
+
     def list_keyframes(self, path: Path, use_fast: bool = True) -> list[Keyframe]:
         # 快速路径：只读 MP4 moov（毫秒级）；失败（非 MP4/解析异常）回退 ffprobe 全量扫描
         if use_fast:
             fast = parse_mp4_keyframes(Path(path))
             if fast is not None:
+                offset = self._video_start_offset(path)
+                if offset:
+                    fast = [Keyframe(pts_time=k.pts_time + offset, pkt_pos=k.pkt_pos) for k in fast]
                 return fast
         data = self._ffprobe_json(
             [
@@ -300,6 +321,19 @@ class FFmpegBackend(MediaBackend):
             )
         finally:
             list_file.unlink(missing_ok=True)
+        return dst
+
+    def remux(self, src: Path, dst: Path, map_spec: list[str] | None = None) -> Path:
+        cmd = [
+            self._ffmpeg, "-y",
+            "-i", str(src),
+            *self._map_args(map_spec),
+            "-c", "copy",
+            "-movflags", "+faststart",
+            *self._extra,
+            str(dst),
+        ]
+        self._run_ffmpeg(cmd, f"重封装 {src.name} -> {dst.name}")
         return dst
 
     def hash_stream(self, path: Path, stream: str, algo: str = "md5") -> str:

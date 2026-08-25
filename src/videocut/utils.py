@@ -40,6 +40,11 @@ def snap(t: float, keyframes: list[float], mode: str) -> float:
     raise ConfigError(f"未知关键帧吸附模式: {mode!r}（可选 nearest/before/after）")
 
 
+def is_mp4_format(format_name: str) -> bool:
+    """判断容器是否为 MP4/MOV（mov,mp4,m4a,3gp,3g2,mj2）。"""
+    return "mp4" in format_name or "mov" in format_name
+
+
 def progress_bar(total: float, desc: str) -> tqdm:
     """ffmpeg 操作进度条（以秒为进度单位，ASCII 兼容 Windows GBK 控制台）。"""
     return tqdm(

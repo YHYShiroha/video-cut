@@ -52,6 +52,28 @@ def sample_clip(tmp_path_factory) -> Path:
     return out
 
 
+@pytest.fixture(scope="session")
+def sample_clip_mkv(tmp_path_factory) -> Path:
+    """同 sample_clip，但封装为 MKV（用于验证非 MP4 源自动无损重封装）。"""
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg, "ffmpeg 不可用"
+    out = tmp_path_factory.mktemp("media_mkv") / "sample.mkv"
+    cmd = [
+        ffmpeg, "-y", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc=duration=8:size=320x240:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+        "-c:v", "libx264", "-preset", "ultrafast",
+        "-force_key_frames", "expr:gte(t,n_forced*1)",
+        "-c:a", "aac", "-b:a", "96k",
+        "-shortest",
+        str(out),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        pytest.skip(f"无法生成 MKV 样片:\n{proc.stderr[:500]}")
+    return out
+
+
 def make_cfg(input_path: Path, pipeline: list, tmp_path: Path, **overrides) -> VideoConfig:
     """构造最小可用配置。"""
     raw = {

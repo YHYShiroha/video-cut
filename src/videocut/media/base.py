@@ -33,6 +33,10 @@ class MediaBackend(ABC):
         """无损拼接多个文件（concat demuxer + -c copy）。"""
 
     @abstractmethod
+    def remux(self, src: Path, dst: Path, map_spec: list[str] | None = None) -> Path:
+        """无损重封装（-c copy）：用于把 MKV 等容器转成 MP4（修复非 MP4 的 -ss 定位不精确）。"""
+
+    @abstractmethod
     def hash_stream(self, path: Path, stream: str, algo: str = "md5") -> str:
         """计算指定流的内容哈希（用于逐字节无损证明）。"""
 

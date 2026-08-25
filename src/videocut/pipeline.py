@@ -11,6 +11,7 @@ from videocut.errors import ConfigError
 from videocut.media import get_backend
 from videocut.media.base import MediaBackend
 from videocut.ops import build_operation
+from videocut.utils import is_mp4_format
 
 
 @dataclass
@@ -51,6 +52,11 @@ def run_pipeline(
     inputs: list[Path] = [cfg.input.path]
     outputs: list[Path] = []
     try:
+        # 非 MP4 源（如 MKV）先无损重封装为 MP4：修复 Matroska -ss 定位不精确的问题，
+        # 并让后续操作走已验证的 MP4 精确路径（含快速关键帧解析）。
+        # dry-run 不执行 ffmpeg，保持源文件原样（仅探测/预览）。
+        if not dry_run:
+            inputs = _normalize_input(backend, cfg, inputs[0], work_dir)
         total = len(cfg.pipeline)
         for idx, entry in enumerate(cfg.pipeline):
             op = build_operation(entry, ctx)
@@ -76,6 +82,17 @@ def run_pipeline(
         if not keep_temp:
             shutil.rmtree(work_dir, ignore_errors=True)
     return outputs
+
+
+def _normalize_input(backend: MediaBackend, cfg: VideoConfig, src: Path, work_dir: Path) -> list[Path]:
+    """源容器非 MP4/MOV 时，无损重封装（-c copy）为 MP4；已是 MP4 则原样返回。"""
+    meta = backend.probe(src)
+    if is_mp4_format(meta.format_name):
+        return [src]
+    norm = work_dir / f"{Path(src).stem}.mp4"
+    print(f"  [i] 源容器为 {meta.format_name}（非 MP4），先无损重封装为 MP4（-c copy）…")
+    backend.remux(src, norm, map_spec=cfg.streams.map or None)
+    return [norm]
 
 
 def _prepare_output_dir(d: Path, overwrite: bool) -> Path:

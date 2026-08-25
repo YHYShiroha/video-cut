@@ -286,7 +286,7 @@ part_02.mp4  11.13 GB  (52:00 → 结尾)    ✓ <16GB，一致
 |---|---|
 | 切点附近无关键帧 | ±1 GOP 误差；方向可配 `before`/`after` |
 | remove 区间重叠/乱序 | 自动排序 + 合并；覆盖整片 → 报错；保留段 <1帧 丢弃 |
-| 非 MP4 源 | 兼容编码→无损 remux；不兼容→报错不自动转换 |
+| 非 MP4 源（MKV 等） | 正式运行先 `-c copy` 无损重封装为 MP4（修复 MKV `-ss` 定位不精确 + 复用快速关键帧解析）；兼容编码→正常；不兼容→报错不自动转换 |
 | 多音轨/字幕流 | 默认全复制；可用 `streams.map` 指定 |
 | VFR 可变帧率 | 流复制原样保留 |
 | remove 边界音频 | 视频帧级精确；音频拼接点可能有毫秒级极轻微瑕疵 |
@@ -314,6 +314,7 @@ part_02.mp4  11.13 GB  (52:00 → 结尾)    ✓ <16GB，一致
 2. **`-ss` 精度导致分段重叠**：`_fmt_time` 3 位小数会把切点 3.0264 变成 3.026，快速定位落到前一关键帧，part2 与 part1 重叠 ~1s → 改为 6 位小数 + 1ms 偏移。
 3. **Windows 控制台 GBK 崩溃**：`▶`/`⚠` 不在 GBK 编码，`print` 直接 `UnicodeEncodeError` → 符号改 ASCII + `errors="replace"` 兜底。
 4. **pip 镜像不可达**：清华 tuna 镜像无法下载构建依赖 → `environment.yml` 全部走 conda-forge（无 pip 段），安装用 `--no-build-isolation`。
+5. **MKV `-ss` 定位不精确**：Matroska 解复用器 fast-seek 落到 cluster 起始关键帧（可能比目标早一个 GOP）导致分段重叠 → 非 MP4 源正式运行时先 `-c copy` 无损重封装为 MP4；快速关键帧解析再按视频流 `start_time` 修正 edit-list 初始偏移，保证与 ffprobe 容器 PTS 一致。
 
 另：ffprobe 全量扫 23GB 约 4 分钟且零反馈（表现为"卡死"）→ 新增 `mp4index.py` 快速解析（0.4 秒）+ tqdm 进度条 + 状态提示。
 

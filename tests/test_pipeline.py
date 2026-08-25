@@ -4,7 +4,25 @@ from __future__ import annotations
 
 from conftest import make_cfg
 
+from videocut.media import get_backend
 from videocut.pipeline import run_pipeline
+
+
+def test_pipeline_split_mkv_input(sample_clip_mkv, tmp_path):
+    """非 MP4（MKV）源应自动无损重封装为 MP4 后正确分割（时长校验通过）。"""
+    cfg = make_cfg(
+        sample_clip_mkv,
+        [{"op": "split", "cut_points": ["0:00:03"]}],
+        tmp_path,
+    )
+    outputs = run_pipeline(cfg)
+
+    assert len(outputs) == 2
+    assert all(p.exists() for p in outputs)
+    backend = get_backend(cfg)
+    total = sum(backend.probe(p).duration for p in outputs)
+    src_dur = backend.probe(sample_clip_mkv).duration
+    assert abs(total - src_dur) < 0.6
 
 
 def test_pipeline_remove_then_split(sample_clip, tmp_path):

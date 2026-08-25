@@ -6,7 +6,7 @@ from pathlib import Path
 
 from videocut.errors import ConfigError
 from videocut.ops.base import Operation, register
-from videocut.utils import EPS, fmt_ts, progress_bar, snap
+from videocut.utils import EPS, fmt_ts, is_mp4_format, progress_bar, snap
 from videocut.verify import check_duration_approx, check_streams_match, warn_audio_for_bilibili
 
 
@@ -20,8 +20,7 @@ class RemoveOp(Operation):
         warn_audio_for_bilibili(meta)
         if self.ctx.verbose:
             print(f"  源文件: {src}  时长 {fmt_ts(duration)}  {meta.size_bytes / 1e9:.1f} GB")
-        is_mp4 = "mp4" in meta.format_name or "mov" in meta.format_name
-        if is_mp4:
+        if is_mp4_format(meta.format_name):
             print("  [i] 正在读取关键帧索引…")
         else:
             print("  [i] 正在分析视频关键帧…（非 MP4，大文件可能需要较长时间）")
