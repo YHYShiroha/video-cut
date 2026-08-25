@@ -21,3 +21,6 @@ output/
 .idea/
 .vscode/
 *.swp
+
+# personal config
+config/video_config.yml

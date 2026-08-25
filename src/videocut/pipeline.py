@@ -33,7 +33,8 @@ def run_pipeline(
     keep_temp: bool = False,
 ) -> list[Path]:
     """执行整条管线，返回最终输出文件列表。"""
-    backend = get_backend(cfg)
+    resolved_verbose = cfg.logging.verbose if verbose is None else verbose
+    backend = get_backend(cfg, verbose=resolved_verbose)
     output_dir = _prepare_output_dir(cfg.output.dir, cfg.output.overwrite)
     work_dir = output_dir / ".work"
     work_dir.mkdir(parents=True, exist_ok=True)

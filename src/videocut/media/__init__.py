@@ -24,7 +24,7 @@ def register_backend(name: str, cls: type[MediaBackend]) -> None:
     _BACKENDS[name] = cls
 
 
-def get_backend(cfg: "VideoConfig") -> MediaBackend:
+def get_backend(cfg: "VideoConfig", verbose: bool | None = None) -> MediaBackend:
     name = cfg.ffmpeg.backend
     cls = _BACKENDS.get(name)
     if cls is None:
@@ -33,6 +33,7 @@ def get_backend(cfg: "VideoConfig") -> MediaBackend:
         ffmpeg_bin=cfg.ffmpeg.path,
         ffprobe_bin=cfg.ffmpeg.ffprobe_path,
         extra_args=cfg.ffmpeg.extra_args,
+        verbose=cfg.logging.verbose if verbose is None else verbose,
     )
 
 

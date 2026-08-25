@@ -6,8 +6,8 @@ from pathlib import Path
 
 from videocut.errors import ConfigError
 from videocut.ops.base import Operation, register
-from videocut.utils import EPS, fmt_ts, snap
-from videocut.verify import check_duration_sum, check_streams_match, warn_size
+from videocut.utils import EPS, fmt_ts, progress_bar, snap
+from videocut.verify import check_duration_sum, check_streams_match, warn_audio_for_bilibili, warn_size
 
 
 @register("split")
@@ -17,6 +17,14 @@ class SplitOp(Operation):
         backend = self.ctx.backend
         meta = backend.probe(src)
         duration = meta.duration
+        warn_audio_for_bilibili(meta)
+        if self.ctx.verbose:
+            print(f"  源文件: {src}  时长 {fmt_ts(duration)}  {meta.size_bytes / 1e9:.1f} GB")
+        is_mp4 = "mp4" in meta.format_name or "mov" in meta.format_name
+        if is_mp4:
+            print("  [i] 正在读取关键帧索引…")
+        else:
+            print("  [i] 正在分析视频关键帧…（非 MP4，大文件可能需要较长时间）")
         kf_times = [k.pts_time for k in backend.list_keyframes(src)]
 
         params = self.params
@@ -66,9 +74,23 @@ class SplitOp(Operation):
         backend = self.ctx.backend
         map_spec = self.ctx.cfg.streams.map or None
         outputs: list[Path] = []
+        n = len(segments)
         for i, (a, b) in enumerate(segments, start=1):
             out = self._output_path(i, a, b)
-            backend.cut(src, a, b, out, map_spec=map_spec)
+            total = (b if b is not None else meta.duration) - a
+            bar = progress_bar(total, f"[{i}/{n}] {out.name}")
+            last = {"t": 0.0}
+
+            def _cb(out_t: float, _total) -> None:
+                delta = out_t - last["t"]
+                last["t"] = out_t
+                if delta > 0:
+                    bar.update(delta)
+
+            try:
+                backend.cut(src, a, b, out, map_spec=map_spec, progress=_cb, total=total)
+            finally:
+                bar.close()
             out_meta = backend.probe(out)
             check_streams_match(out_meta, meta, out.name)
             warn_size(out, self.params.size_limit_gb, out.name)

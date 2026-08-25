@@ -14,6 +14,12 @@ B 站大视频**无损**处理工具：**分P分割** + **时间段剪切**，�
 | `remove` | 删除一个或多个指定时间段（片头/片尾/烂片断），输出拼接后的单个视频 |
 | 组合 | `pipeline` 有序串联任意操作（如先 remove 再 split），上一步输出作为下一步输入 |
 
+**运行体验**：
+- **进度条**：每个 ffmpeg 切割/拼接操作实时显示进度（tqdm，以秒计）。
+- **状态提示**：关键帧分析、源文件信息等关键步骤有文字反馈，不会"卡住无响应"。
+- **快速关键帧解析**：MP4 只读 moov 索引（毫秒级），不再整读大文件；非 MP4 自动回退 ffprobe。
+- `--verbose` 打印每条 ffmpeg/ffprobe 命令行。
+
 **可扩展架构**：操作注册表 + 媒体后端抽象。新增功能只需新写一个 `Operation` 子类并注册，**核心零改动**。详见 [扩展指南](#扩展指南)。
 
 ---
@@ -31,12 +37,13 @@ conda env create -f environment.yml
 conda activate videocut
 
 # 2. 安装本项目（生成 `videocut` 命令）
-pip install -e .
+#   --no-build-isolation：复用 conda 环境内已有的 setuptools，
+#   不向 pip 源请求下载构建依赖（推荐，避免 pip 镜像问题）
+pip install -e . --no-build-isolation
 ```
 
-> **pip 源提示**：若本机 pip 配置的镜像不可达导致安装失败，可临时指定官方源：
-> `pip install -e . --index-url https://pypi.org/simple/`
-> 本仓库 `environment.yml` 已把全部依赖放进 conda-forge（不走 pip），避免此问题。
+> **pip 源故障怎么办**：本机 pip 全局镜像不可达时，`pip install -e .` 会报 `Could not find a version that satisfies setuptools>=68`（构建隔离下载失败）。用 `--no-build-isolation` 即可（conda 环境已自带 setuptools）；若仍需走 pip 源，可临时指定官方源：`pip install -e . --index-url https://pypi.org/simple/`。
+> 本仓库 `environment.yml` 已把全部运行依赖放进 conda-forge（不走 pip），因此只有"安装本项目"这一步会接触 pip。
 
 ## 快速开始
 
@@ -146,14 +153,21 @@ video-cut/
 ├── environment.yml        # conda 环境（conda-forge：python + ffmpeg + 依赖）
 ├── pyproject.toml         # 包元数据 + videocut 命令入口
 ├── config/
-│   └── video_config.example.yml
+│   ├── video_config.example.yml
+│   └── video_config.yml   # 你的个人配置（已 gitignore）
 ├── src/videocut/
 │   ├── cli.py             # 命令行入口
 │   ├── config.py          # pydantic 配置模型与校验（判别联合）
 │   ├── pipeline.py        # 操作管线编排
-│   ├── media/             # 媒体后端抽象（扩展点）
-│   ├── ops/               # 操作实现（注册表，扩展点）
-│   └── verify.py          # 输出校验
+│   ├── utils.py           # 时间/关键帧吸附/进度条
+│   ├── verify.py          # 输出校验 + B站音频提醒
+│   ├── media/
+│   │   ├── base.py        # 媒体后端抽象（扩展点）
+│   │   ├── ffmpeg.py      # FFmpegBackend（探测/切/拼/进度）
+│   │   └── mp4index.py    # MP4 moov 快速关键帧解析（毫秒级）
+│   └── ops/               # 操作实现（注册表，扩展点）
+│       ├── base.py        # Operation ABC + register
+│       ├── split.py / remove.py
 └── tests/                 # pytest（合成样片集成测试）
 ```
 
@@ -203,6 +217,9 @@ video-cut/
 
 **Q：源文件不是 MP4？**
 编码兼容（H.264/H.265 + AAC）的 MKV/MOV 会被无损重封装进 MP4；编码不兼容（VP9/TrueHD 等）时工具会报错提示，不会偷偷做有损转换。
+
+**Q：源音频不是 AAC（如 PCM/WAV）？**
+无损切割会原样保留音频编码。**B 站投稿要求 AAC**，非 AAC（尤其无损 PCM）上传可能被拒或异常。工具会在运行时主动提示；如需上传，建议仅把音频转成 AAC（高码率 320k 感知近无损），视频保持无损——可后续用扩展机制新增 `compress` 操作实现。这也是你的源文件（`pcm_s16le`）需要处理的问题。
 
 **Q：视频是可变帧率（VFR）？**
 流复制原样保留 VFR；若 B 站要求整数帧率导致的二压属源文件问题，分割不背锅。

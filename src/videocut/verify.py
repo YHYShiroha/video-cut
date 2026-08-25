@@ -10,6 +10,21 @@ from videocut.models import MediaInfo
 
 DURATION_TOL = 0.2  # 秒
 
+# B 站投稿要求的音频编码（AAC-LC）
+BILIBILI_AAC_CODECS = {"aac"}
+
+
+def warn_audio_for_bilibili(meta: MediaInfo, label: str = "源") -> None:
+    """源音频不是 AAC 时给出提示（无损切割会原样保留，可能导致 B 站不收）。"""
+    audio = meta.audio
+    if audio is None:
+        return
+    if audio.codec_name not in BILIBILI_AAC_CODECS:
+        print(
+            f"[!] {label} 音频编码为 {audio.codec_name}，B 站投稿要求 AAC（无损切割会原样保留）。"
+            f"上传前可能需要先把音频转为 AAC（仅转音频，视频保持无损）"
+        )
+
 
 def check_streams_match(out: MediaInfo, ref: MediaInfo, label: str) -> None:
     """断言输出与源的视频/音频编码与分辨率一致（-c copy 应保证）。"""

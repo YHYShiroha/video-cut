@@ -6,8 +6,8 @@ from pathlib import Path
 
 from videocut.errors import ConfigError
 from videocut.ops.base import Operation, register
-from videocut.utils import EPS, fmt_ts, snap
-from videocut.verify import check_duration_approx, check_streams_match
+from videocut.utils import EPS, fmt_ts, progress_bar, snap
+from videocut.verify import check_duration_approx, check_streams_match, warn_audio_for_bilibili
 
 
 @register("remove")
@@ -17,6 +17,14 @@ class RemoveOp(Operation):
         backend = self.ctx.backend
         meta = backend.probe(src)
         duration = meta.duration
+        warn_audio_for_bilibili(meta)
+        if self.ctx.verbose:
+            print(f"  源文件: {src}  时长 {fmt_ts(duration)}  {meta.size_bytes / 1e9:.1f} GB")
+        is_mp4 = "mp4" in meta.format_name or "mov" in meta.format_name
+        if is_mp4:
+            print("  [i] 正在读取关键帧索引…")
+        else:
+            print("  [i] 正在分析视频关键帧…（非 MP4，大文件可能需要较长时间）")
         kf_times = [k.pts_time for k in backend.list_keyframes(src)]
 
         # 每个区间两端吸附到关键帧，保证边界干净（默认宁可多删一个 GOP）。
@@ -70,12 +78,41 @@ class RemoveOp(Operation):
         backend = self.ctx.backend
         map_spec = self.ctx.cfg.streams.map or None
         tmp_files: list[Path] = []
+        n = len(kept)
         for i, (a, b) in enumerate(kept, start=1):
             out = self.ctx.work_dir / f"keep_{i:02d}.mp4"
-            backend.cut(src, a, b, out, map_spec=map_spec)
+            total = (b if b is not None else meta.duration) - a
+            bar = progress_bar(total, f"[{i}/{n}] 保留段 keep_{i:02d}.mp4")
+            last = {"t": 0.0}
+
+            def _cb(out_t: float, _total) -> None:
+                delta = out_t - last["t"]
+                last["t"] = out_t
+                if delta > 0:
+                    bar.update(delta)
+
+            try:
+                backend.cut(src, a, b, out, map_spec=map_spec, progress=_cb, total=total)
+            finally:
+                bar.close()
             tmp_files.append(out)
+
         dst = self._output_path(src)
-        backend.concat(tmp_files, dst, map_spec=map_spec)
+        concat_total = sum((b if b is not None else meta.duration) - a for a, b in kept)
+        bar = progress_bar(concat_total, f"拼接 {n} 段 -> {dst.name}")
+        last2 = {"t": 0.0}
+
+        def _cb2(out_t: float, _total) -> None:
+            delta = out_t - last2["t"]
+            last2["t"] = out_t
+            if delta > 0:
+                bar.update(delta)
+
+        try:
+            backend.concat(tmp_files, dst, map_spec=map_spec, progress=_cb2, total=concat_total)
+        finally:
+            bar.close()
+
         # 校验：流一致 + 时长 ≈ 源时长 − 移除时长
         out_meta = backend.probe(dst)
         check_streams_match(out_meta, meta, dst.name)

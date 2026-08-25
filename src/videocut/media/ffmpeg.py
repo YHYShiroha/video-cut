@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+import sys
+import threading
+from collections import deque
 from pathlib import Path
 
 from videocut.errors import MediaBackendError
 from videocut.media.base import MediaBackend
+from videocut.media.mp4index import parse_mp4_keyframes
 from videocut.models import Keyframe, MediaInfo, StreamInfo
 
 
@@ -54,13 +59,20 @@ class FFmpegBackend(MediaBackend):
         ffmpeg_bin: str = "ffmpeg",
         ffprobe_bin: str = "ffprobe",
         extra_args: list[str] | None = None,
+        verbose: bool = False,
     ):
         self._ffmpeg = ffmpeg_bin
         self._ffprobe = ffprobe_bin
         self._extra = extra_args or []
+        self._verbose = verbose
 
     # ---------- 内部工具 ----------
-    def _run(self, cmd: list[str]) -> subprocess.CompletedProcess:
+    def _log_cmd(self, cmd: list[str]) -> None:
+        if self._verbose:
+            sys.stderr.write(f"$ {' '.join(shlex.quote(str(c)) for c in cmd)}\n")
+
+    def _run(self, cmd: list[str], timeout: float | None = 3600) -> subprocess.CompletedProcess:
+        self._log_cmd(cmd)
         try:
             return subprocess.run(
                 cmd,
@@ -68,20 +80,25 @@ class FFmpegBackend(MediaBackend):
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=timeout,
             )
         except FileNotFoundError as exc:
             raise MediaBackendError(
                 f"找不到可执行文件 {cmd[0]!r}，请确认已安装并加入 PATH（conda 环境已含 ffmpeg）"
             ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise MediaBackendError(
+                f"{cmd[0]} 执行超过 {timeout}s 仍未完成，已终止（可能是文件过大或已损坏）:\n{exc}"
+            ) from exc
 
-    def _run_ok(self, cmd: list[str], action: str) -> subprocess.CompletedProcess:
-        proc = self._run(cmd)
+    def _run_ok(self, cmd: list[str], action: str, timeout: float | None = 3600) -> subprocess.CompletedProcess:
+        proc = self._run(cmd, timeout=timeout)
         if proc.returncode != 0:
             raise MediaBackendError(f"{action}失败:\n{proc.stderr.strip()}")
         return proc
 
-    def _ffprobe_json(self, cmd: list[str]) -> dict:
-        proc = self._run_ok(cmd, "ffprobe")
+    def _ffprobe_json(self, cmd: list[str], timeout: float | None = 3600) -> dict:
+        proc = self._run_ok(cmd, "ffprobe", timeout=timeout)
         try:
             return json.loads(proc.stdout or "{}")
         except json.JSONDecodeError as exc:
@@ -92,10 +109,77 @@ class FFmpegBackend(MediaBackend):
             return [arg for spec in map_spec for arg in ("-map", spec)]
         return ["-map", "0"]
 
+    def _run_ffmpeg(
+        self,
+        cmd: list[str],
+        action: str,
+        *,
+        progress=None,
+        total: float | None = None,
+    ) -> None:
+        """执行 ffmpeg 并实时解析 ``-progress pipe:1`` 输出。
+
+        ``progress`` 为可调用对象 ``f(out_seconds, total)``，用于更新进度条。
+        进度行走 stdout，stderr 由后台线程持续排空（防止管道填满阻塞）。
+        """
+        full_cmd = cmd + ["-progress", "pipe:1"]
+        self._log_cmd(full_cmd)
+        try:
+            proc = subprocess.Popen(
+                full_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except FileNotFoundError as exc:
+            raise MediaBackendError(
+                f"找不到可执行文件 {cmd[0]!r}，请确认已安装并加入 PATH（conda 环境已含 ffmpeg）"
+            ) from exc
+
+        stderr_lines: deque[str] = deque(maxlen=200)
+
+        def _drain_stderr() -> None:
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+            except (ValueError, OSError):
+                pass
+
+        drain = threading.Thread(target=_drain_stderr, daemon=True)
+        drain.start()
+
+        try:
+            for raw in proc.stdout:
+                line = raw.strip()
+                if progress is None or not line:
+                    continue
+                if line.startswith("out_time_us="):
+                    value = line.split("=", 1)[1]
+                    try:
+                        progress(int(value) / 1_000_000, total)
+                    except ValueError:
+                        pass
+                elif line.startswith("out_time_ms="):
+                    value = line.split("=", 1)[1]
+                    try:
+                        progress(int(value) / 1_000, total)
+                    except ValueError:
+                        pass
+        finally:
+            proc.wait()
+        drain.join(timeout=5)
+
+        if proc.returncode != 0:
+            err = "".join(stderr_lines)[-2000:]
+            raise MediaBackendError(f"{action}失败:\n{err}")
+
     # ---------- 接口实现 ----------
     def probe(self, path: Path) -> MediaInfo:
         data = self._ffprobe_json(
-            [self._ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)]
+            [self._ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
+            timeout=60,
         )
         fmt = data.get("format", {})
         streams: list[StreamInfo] = []
@@ -124,7 +208,12 @@ class FFmpegBackend(MediaBackend):
             streams=streams,
         )
 
-    def list_keyframes(self, path: Path) -> list[Keyframe]:
+    def list_keyframes(self, path: Path, use_fast: bool = True) -> list[Keyframe]:
+        # 快速路径：只读 MP4 moov（毫秒级）；失败（非 MP4/解析异常）回退 ffprobe 全量扫描
+        if use_fast:
+            fast = parse_mp4_keyframes(Path(path))
+            if fast is not None:
+                return fast
         data = self._ffprobe_json(
             [
                 self._ffprobe,
@@ -135,7 +224,8 @@ class FFmpegBackend(MediaBackend):
                 "-show_entries", "frame=pts_time,pkt_pos",
                 "-of", "json",
                 str(path),
-            ]
+            ],
+            timeout=3600,
         )
         keyframes: list[Keyframe] = []
         for f in data.get("frames", []):
@@ -145,7 +235,16 @@ class FFmpegBackend(MediaBackend):
             keyframes.append(Keyframe(pts_time=float(pts), pkt_pos=_parse_int(f.get("pkt_pos")) or 0))
         return keyframes
 
-    def cut(self, src: Path, a: float, b: float | None, dst: Path, map_spec: list[str] | None = None) -> Path:
+    def cut(
+        self,
+        src: Path,
+        a: float,
+        b: float | None,
+        dst: Path,
+        map_spec: list[str] | None = None,
+        progress=None,
+        total: float | None = None,
+    ) -> Path:
         # `-ss` 输入定位会落到"不超过该时间的最近关键帧"。切点本身是关键帧时，
         # 加 1ms 偏移确保精确命中（否则微小浮点误差可能落到前一关键帧造成重叠）。
         seek = a if a <= 0 else a + 0.001
@@ -160,10 +259,22 @@ class FFmpegBackend(MediaBackend):
         if b is not None:
             cmd += ["-t", _fmt_time(b - a)]
         cmd += self._extra + [str(dst)]
-        self._run_ok(cmd, f"切割 {src.name} [{a:.3f}, {b if b is not None else 'end'}) -> {dst.name}")
+        self._run_ffmpeg(
+            cmd,
+            f"切割 {src.name} [{a:.3f}, {b if b is not None else 'end'}) -> {dst.name}",
+            progress=progress,
+            total=total,
+        )
         return dst
 
-    def concat(self, files: list[Path], dst: Path, map_spec: list[str] | None = None) -> Path:
+    def concat(
+        self,
+        files: list[Path],
+        dst: Path,
+        map_spec: list[str] | None = None,
+        progress=None,
+        total: float | None = None,
+    ) -> Path:
         if not files:
             raise MediaBackendError("concat 输入为空")
         list_file = dst.with_suffix(".concat.txt")
@@ -181,7 +292,12 @@ class FFmpegBackend(MediaBackend):
                 *self._extra,
                 str(dst),
             ]
-            self._run_ok(cmd, f"拼接 {len(files)} 个文件 -> {dst.name}")
+            self._run_ffmpeg(
+                cmd,
+                f"拼接 {len(files)} 个文件 -> {dst.name}",
+                progress=progress,
+                total=total,
+            )
         finally:
             list_file.unlink(missing_ok=True)
         return dst

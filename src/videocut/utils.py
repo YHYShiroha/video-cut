@@ -1,6 +1,8 @@
-"""通用工具：关键帧吸附、时间格式化。"""
+"""通用工具：关键帧吸附、时间格式化、进度条。"""
 
 from __future__ import annotations
+
+from tqdm import tqdm
 
 from videocut.errors import ConfigError
 
@@ -36,3 +38,16 @@ def snap(t: float, keyframes: list[float], mode: str) -> float:
         nxt = [k for k in keyframes if k >= float(t) - EPS]
         return nxt[0] if nxt else keyframes[-1]
     raise ConfigError(f"未知关键帧吸附模式: {mode!r}（可选 nearest/before/after）")
+
+
+def progress_bar(total: float, desc: str) -> tqdm:
+    """ffmpeg 操作进度条（以秒为进度单位，ASCII 兼容 Windows GBK 控制台）。"""
+    return tqdm(
+        total=total,
+        desc=desc,
+        unit="s",
+        unit_scale=True,
+        ascii=True,
+        ncols=80,
+        leave=False,
+    )
